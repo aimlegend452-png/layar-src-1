@@ -1,0 +1,17 @@
+[package]
+name = "layar"
+version = "0.1.0"
+edition = "2021"
+description = "Layar - mirror & kontrol layar Android lewat USB (ringan, Rust)"
+
+[dependencies]
+winit = "0.30"
+softbuffer = "0.4"
+openh264 = "0.9"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
