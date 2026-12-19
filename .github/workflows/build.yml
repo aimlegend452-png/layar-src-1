@@ -12,5 +12,6 @@ jobs:
           mkdir out
           copy target\release\layar.exe out\
           copy layar-server out\
+          copy adb\* out\
       - uses: actions/upload-artifact@v4
         with: { name: Layar-win64, path: out }
