@@ -73,13 +73,14 @@ fn start(shared: Arc<Mutex<Shared>>, proxy: EventLoopProxy<()>) -> Result<Sessio
     let scid = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() & 0x7fff_ffff;
     let port = adb_out(&["forward", "tcp:0", &format!("localabstract:scrcpy_{scid:08x}")])?;
     let addr = format!("127.0.0.1:{port}");
+    eprintln!("[1] push & forward ok, port {port}");
 
     let server = adb_cmd(&[
         "shell",
         &format!("CLASSPATH={REMOTE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} audio=false control=true tunnel_forward=true max_size=1280 max_fps=60 video_bit_rate=6000000"),
     ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
+    .stdout(Stdio::inherit()) // log server tampil di console untuk diagnosa
+    .stderr(Stdio::inherit())
     .spawn()
     .map_err(|e| e.to_string())?;
     let mut sess_guard = (server, port.clone()); // dipakai jika gagal di tengah jalan
@@ -101,25 +102,43 @@ fn start(shared: Arc<Mutex<Shared>>, proxy: EventLoopProxy<()>) -> Result<Sessio
         let _ = adb_out(&["forward", "--remove", &format!("tcp:{}", sess_guard.1)]);
         return Err("server di HP tidak merespons (cek USB debugging & izin)".into());
     };
+    eprintln!("[2] video socket tersambung");
     let control = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+    eprintln!("[3] control socket tersambung");
     let _ = control.set_nodelay(true);
 
     thread::spawn(move || {
         let r = (|| -> std::io::Result<()> {
             let mut meta = [0u8; 64 + 12]; // nama perangkat + codec + lebar + tinggi
             video.read_exact(&mut meta)?;
+            eprintln!("[4] meta: nama={:?} codec/ukuran={:02x?}", String::from_utf8_lossy(&meta[..64]).trim_matches('\0'), &meta[64..]);
             let mut dec = Decoder::new().map_err(std::io::Error::other)?;
             let mut hdr = [0u8; 12]; // pts/flags (8) + ukuran (4)
             let mut buf = Vec::new();
+            let (mut n_pkt, mut n_err) = (0u32, 0u32);
             loop {
                 video.read_exact(&mut hdr)?;
                 let n = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
                 buf.resize(n, 0);
                 video.read_exact(&mut buf)?;
-                if let Ok(Some(yuv)) = dec.decode(&buf) {
+                n_pkt += 1;
+                if n_pkt <= 3 {
+                    eprintln!("[5] paket #{n_pkt}: {n} byte, flag={:02x?}", &hdr[..8]);
+                }
+                let r = dec.decode(&buf);
+                if let Err(e) = &r {
+                    if n_err < 5 {
+                        n_err += 1;
+                        eprintln!("decode error: {e}");
+                    }
+                }
+                if let Ok(Some(yuv)) = r {
                     let (w, h) = yuv.dimensions();
                     let mut rgb = vec![0u8; w * h * 3];
                     yuv.write_rgb8(&mut rgb);
+                    if n_pkt < 10 {
+                        eprintln!("[6] frame {w}x{h}");
+                    }
                     let mut s = shared.lock().unwrap();
                     s.w = w;
                     s.h = h;
